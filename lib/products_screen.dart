@@ -80,8 +80,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
           },
         )
         ,
-        title: const Text('🛒 E-commerce'),
+        title: const Text('🛒 E-commerce',style: TextStyle(fontWeight:FontWeight.bold , fontSize: 26 ),),
         centerTitle: true,
+        backgroundColor: Colors.deepPurple,
         // Add the Logout and Cart Icons
         actions: [
           // NEW: Cart Icon Button

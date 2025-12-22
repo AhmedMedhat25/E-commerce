@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:ecommerce/cart_service.dart';
 import 'package:ecommerce/checkout_screen.dart';
 
-
 class CartScreen extends StatefulWidget {
   const CartScreen({super.key});
 
@@ -64,7 +63,7 @@ class _CartScreenState extends State<CartScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Shopping Cart'), centerTitle: true),
+      appBar: AppBar(title: const Text('Shopping Cart',style: TextStyle(fontWeight: FontWeight.bold ),), centerTitle: true ,backgroundColor: Colors.brown ),
       body: FutureBuilder<Map<String, dynamic>>(
         future: _futureCart,
         builder: (context, snapshot) {
@@ -192,8 +191,9 @@ class _CartScreenState extends State<CartScreen> {
             },
             style: ElevatedButton.styleFrom(
               minimumSize: const Size(double.infinity, 50),
-              backgroundColor: Theme.of(context).primaryColor,
+              backgroundColor: Colors.brown,
               foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
               textStyle: const TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.bold,

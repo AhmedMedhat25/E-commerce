@@ -155,7 +155,10 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(_isLogin ? 'Login' : 'Register')),
+      appBar: AppBar(
+        centerTitle: true,
+          backgroundColor: Colors.blueGrey ,
+          title: Text(_isLogin ? 'Login' : 'Register', style: TextStyle(fontWeight: FontWeight.bold,fontSize: 24),)),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Form(
@@ -187,7 +190,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   });
                 },
                 child: Text(_isLogin
-                    ? 'Create account'
+                    ? 'Don\'t have account ? Create account'
                     : 'Already have an account'),
               ),
             ],
