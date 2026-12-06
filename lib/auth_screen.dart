@@ -1,7 +1,4 @@
-// auth_screen.dart
-
 import 'package:ecommerce/auth_service.dart';
-import 'package:ecommerce/auth_storage.dart';
 import 'package:ecommerce/products_screen.dart';
 import 'package:flutter/material.dart';
 
@@ -49,43 +46,59 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() => _isLoading = true);
 
     try {
-      final user = _isLogin
-          ? await _authService.login(
-        email: _email,
-        password: _password,
-      )
-          : await _authService.register(
-        name: _name,
-        email: _email,
-        password: _password,
-        rePassword: _rePassword,
-        phone: _phone,
-      );
+      if (_isLogin) {
+        await _authService.login(
+          email: _email,
+          password: _password,
+        );
+      } else {
+        await _authService.register(
+          name: _name,
+          email: _email,
+          password: _password,
+          rePassword: _rePassword,
+          phone: _phone,
+        );
+      }
 
-      await AuthStorage.saveToken(user.token);
+      if (!mounted) return;
 
       Navigator.pushAndRemoveUntil(
         context,
         MaterialPageRoute(builder: (_) => const ProductsScreen()),
-            (_) => false,
+        (_) => false,
       );
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(e.toString().replaceAll('Exception: ', ''))),
+        SnackBar(
+          content: Text(e.toString().replaceAll('Exception: ', '')),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
       );
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
   Widget _buildEmailField() {
+    final emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
     return TextFormField(
       controller: _emailCtrl,
       keyboardType: TextInputType.emailAddress,
-      decoration: const InputDecoration(labelText: 'Email'),
-      validator: (v) =>
-      v == null || !v.contains('@') ? 'Invalid email' : null,
-      onSaved: (v) => _email = v!,
+      decoration: const InputDecoration(
+        labelText: 'Email',
+        prefixIcon: Icon(Icons.email_outlined),
+        border: OutlineInputBorder(),
+      ),
+      validator: (v) {
+        if (v == null || v.trim().isEmpty) return 'Email is required';
+        if (!emailRegex.hasMatch(v.trim())) return 'Enter a valid email address';
+        return null;
+      },
+      onSaved: (v) => _email = v!.trim(),
     );
   }
 
@@ -95,6 +108,8 @@ class _AuthScreenState extends State<AuthScreen> {
       obscureText: !_passwordVisible,
       decoration: InputDecoration(
         labelText: 'Password',
+        prefixIcon: const Icon(Icons.lock_outline),
+        border: const OutlineInputBorder(),
         suffixIcon: IconButton(
           icon: Icon(
             _passwordVisible ? Icons.visibility : Icons.visibility_off,
@@ -105,7 +120,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
       ),
       validator: (v) =>
-      v == null || v.length < 6 ? 'Min 6 characters' : null,
+          v == null || v.length < 6 ? 'Password must be at least 6 characters' : null,
       onSaved: (v) => _password = v!,
     );
   }
@@ -114,9 +129,13 @@ class _AuthScreenState extends State<AuthScreen> {
     return Column(
       children: [
         TextFormField(
-          decoration: const InputDecoration(labelText: 'Full Name'),
-          validator: (v) => v == null || v.isEmpty ? 'Required' : null,
-          onSaved: (v) => _name = v!,
+          decoration: const InputDecoration(
+            labelText: 'Full Name',
+            prefixIcon: Icon(Icons.person_outline),
+            border: OutlineInputBorder(),
+          ),
+          validator: (v) => v == null || v.trim().isEmpty ? 'Full name is required' : null,
+          onSaved: (v) => _name = v!.trim(),
         ),
         const SizedBox(height: 12),
         TextFormField(
@@ -124,6 +143,8 @@ class _AuthScreenState extends State<AuthScreen> {
           obscureText: !_confirmPasswordVisible,
           decoration: InputDecoration(
             labelText: 'Confirm Password',
+            prefixIcon: const Icon(Icons.lock_outline),
+            border: const OutlineInputBorder(),
             suffixIcon: IconButton(
               icon: Icon(
                 _confirmPasswordVisible
@@ -132,21 +153,25 @@ class _AuthScreenState extends State<AuthScreen> {
               ),
               onPressed: () {
                 setState(() =>
-                _confirmPasswordVisible = !_confirmPasswordVisible);
+                    _confirmPasswordVisible = !_confirmPasswordVisible);
               },
             ),
           ),
           validator: (v) =>
-          v != _passwordCtrl.text ? 'Passwords do not match' : null,
+              v != _passwordCtrl.text ? 'Passwords do not match' : null,
           onSaved: (v) => _rePassword = v!,
         ),
         const SizedBox(height: 12),
         TextFormField(
           keyboardType: TextInputType.phone,
-          decoration: const InputDecoration(labelText: 'Phone'),
+          decoration: const InputDecoration(
+            labelText: 'Phone',
+            prefixIcon: Icon(Icons.phone_outlined),
+            border: OutlineInputBorder(),
+          ),
           validator: (v) =>
-          v == null || v.length != 11 ? 'Invalid phone' : null,
-          onSaved: (v) => _phone = v!,
+              v == null || v.trim().length < 10 ? 'Enter a valid phone number' : null,
+          onSaved: (v) => _phone = v!.trim(),
         ),
       ],
     );
@@ -154,46 +179,73 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        centerTitle: true,
-          backgroundColor: Colors.blueGrey ,
-          title: Text(_isLogin ? 'Login' : 'Register', style: TextStyle(fontWeight: FontWeight.bold,fontSize: 24),)),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            children: [
-              _buildEmailField(),
-              const SizedBox(height: 12),
-              _buildPasswordField(),
-              if (!_isLogin) ...[
+        title: Text(_isLogin ? 'Login' : 'Register'),
+      ),
+      body: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Icon(
+                  Icons.shopping_bag_outlined,
+                  size: 72,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  _isLogin ? 'Welcome Back!' : 'Create Account',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                if (!_isLogin) ...[
+                  _buildRegisterFields(),
+                  const SizedBox(height: 12),
+                ],
+                _buildEmailField(),
                 const SizedBox(height: 12),
-                _buildRegisterFields(),
+                _buildPasswordField(),
+                const SizedBox(height: 24),
+                _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(50),
+                        ),
+                        onPressed: _submitAuth,
+                        child: Text(
+                          _isLogin ? 'LOGIN' : 'REGISTER',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: () {
+                    setState(() {
+                      _isLogin = !_isLogin;
+                      _formKey.currentState?.reset();
+                      _emailCtrl.clear();
+                      _passwordCtrl.clear();
+                      _confirmPasswordCtrl.clear();
+                    });
+                  },
+                  child: Text(
+                    _isLogin
+                        ? "Don't have an account? Sign up"
+                        : "Already have an account? Sign in",
+                  ),
+                ),
               ],
-              const SizedBox(height: 24),
-              _isLoading
-                  ? const CircularProgressIndicator()
-                  : ElevatedButton(
-                onPressed: _submitAuth,
-                child: Text(_isLogin ? 'LOGIN' : 'REGISTER'),
-              ),
-              TextButton(
-                onPressed: () {
-                  setState(() {
-                    _isLogin = !_isLogin;
-                    _formKey.currentState?.reset();
-                    _emailCtrl.clear();
-                    _passwordCtrl.clear();
-                    _confirmPasswordCtrl.clear();
-                  });
-                },
-                child: Text(_isLogin
-                    ? 'Don\'t have account ? Create account'
-                    : 'Already have an account'),
-              ),
-            ],
+            ),
           ),
         ),
       ),

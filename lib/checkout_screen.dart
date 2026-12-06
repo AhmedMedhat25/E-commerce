@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:ecommerce/cart_service.dart';
 import 'package:ecommerce/auth_storage.dart';
+import 'package:ecommerce/orders_screen.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 
 class CheckoutScreen extends StatefulWidget {
   const CheckoutScreen({super.key});
@@ -19,8 +21,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   final _addressController = TextEditingController();
   final _cityController = TextEditingController(text: "Cairo");
 
-  String _paymentMethod = 'Cash on Delivery';
   bool _isPlacingOrder = false;
+
+  static const Set<String> _placeholderAddresses = {
+    'No address found',
+    'No details provided',
+    'No address provided',
+  };
 
   @override
   void initState() {
@@ -36,9 +43,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     if (!mounted) return;
     setState(() {
-      if (name != null) _nameController.text = name;
-      if (phone != null) _phoneController.text = phone;
-      if (address != null) _addressController.text = address;
+      if (name != null && name.isNotEmpty) _nameController.text = name;
+      if (phone != null && phone.isNotEmpty) _phoneController.text = phone;
+      if (address != null &&
+          address.trim().isNotEmpty &&
+          !_placeholderAddresses.contains(address.trim())) {
+        _addressController.text = address;
+      }
     });
   }
 
@@ -51,14 +62,17 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     super.dispose();
   }
 
-  Future<void> _placeOrder() async {
+  Future<void> _placeOrder(String? cartId) async {
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isPlacingOrder = true);
 
     try {
-      final cartId = await _cartService.getCartId();
-      if (cartId == null) throw Exception("Cart ID not found.");
+      final resolvedCartId =
+          (cartId != null && cartId.isNotEmpty) ? cartId : await _cartService.getCartId();
+      if (resolvedCartId == null || resolvedCartId.isEmpty) {
+        throw Exception("Cart ID not found.");
+      }
 
       final shippingDetails = {
         "details": _addressController.text.trim(),
@@ -66,12 +80,13 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         "city": _cityController.text.trim(),
       };
 
-      // Service clears cart internally upon success
-      await _cartService.createCashOrder(cartId, shippingDetails);
+      // Save valid shipping address locally for future checkouts
+      await AuthStorage.saveAddress(_addressController.text.trim());
+
+      await _cartService.createCashOrder(resolvedCartId, shippingDetails);
 
       if (!mounted) return;
       _showSuccessDialog();
-
     } catch (e) {
       if (!mounted) return;
       _showErrorSnackBar(e.toString().replaceAll('Exception: ', ''));
@@ -82,30 +97,35 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
-      backgroundColor: Colors.grey.shade50,
       appBar: AppBar(
-        title: const Text('Checkout', style: TextStyle(fontWeight: FontWeight.bold)),
-        centerTitle: true,
-        backgroundColor: Colors.white,
-        foregroundColor: Colors.black,
-        elevation: 0,
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(1),
-          child: Divider(height: 1, color: Colors.grey.shade200),
-        ),
+        title: const Text('Checkout'),
       ),
       body: FutureBuilder<Map<String, dynamic>>(
         future: _futureCart,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator(color: Colors.indigo));
+            return const Center(child: CircularProgressIndicator());
           }
-          if (snapshot.hasError) return const Center(child: Text('Error loading cart.'));
+          if (snapshot.hasError) {
+            return Center(
+              child: Text(
+                'Error loading cart: ${snapshot.error.toString().replaceAll('Exception: ', '')}',
+              ),
+            );
+          }
 
-          final cartData = snapshot.data!['data'];
+          final cartData = snapshot.data?['data'];
+          final cartId = cartData?['_id']?.toString();
           final items = cartData?['products'] as List? ?? [];
           final total = cartData?['totalCartPrice'] as num? ?? 0;
+
+          if (items.isEmpty) {
+            return const Center(
+              child: Text('Your cart is empty. Nothing to checkout.'),
+            );
+          }
 
           return Column(
             children: [
@@ -118,22 +138,20 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       _buildStepHeader(1, "Review Items"),
                       const SizedBox(height: 12),
                       _buildOrderSummary(items),
-
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 28),
                       _buildStepHeader(2, "Shipping Details"),
                       const SizedBox(height: 12),
                       _buildShippingForm(),
-
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 28),
                       _buildStepHeader(3, "Payment Method"),
                       const SizedBox(height: 12),
                       _buildPaymentCard(),
-                      const SizedBox(height: 40),
+                      const SizedBox(height: 32),
                     ],
                   ),
                 ),
               ),
-              _buildBottomPriceBar(total),
+              _buildBottomPriceBar(total, cartId, theme),
             ],
           );
         },
@@ -141,45 +159,94 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 
-  // ================= UI BUILDERS =================
-
   Widget _buildStepHeader(int step, String title) {
+    final theme = Theme.of(context);
     return Row(
       children: [
         CircleAvatar(
           radius: 14,
-          backgroundColor: Colors.indigo,
-          child: Text("$step", style: const TextStyle(color: Colors.white, fontSize: 12)),
+          backgroundColor: theme.colorScheme.primary,
+          child: Text(
+            "$step",
+            style: TextStyle(
+              color: theme.colorScheme.onPrimary,
+              fontSize: 12,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
         ),
         const SizedBox(width: 10),
-        Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        Text(
+          title,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
       ],
     );
   }
 
   Widget _buildOrderSummary(List items) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
+    final theme = Theme.of(context);
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: ListView.separated(
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         itemCount: items.length,
-        separatorBuilder: (context, index) => Divider(height: 1, color: Colors.grey.shade100),
+        separatorBuilder: (context, index) => const Divider(height: 1),
         itemBuilder: (context, index) {
           final item = items[index];
+          final rawProduct = item['product'];
+          final product = rawProduct is Map
+              ? Map<String, dynamic>.from(rawProduct)
+              : <String, dynamic>{};
+          final count = item['count'] as num? ?? 1;
+          final price = item['price'] as num? ?? 0;
+          final lineTotal = price * count;
+          final imageCover = product['imageCover']?.toString() ?? '';
+
           return ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             leading: ClipRRect(
               borderRadius: BorderRadius.circular(8),
-              child: Image.network(item['product']['imageCover'], width: 50, height: 50, fit: BoxFit.cover),
+              child: imageCover.isNotEmpty
+                  ? CachedNetworkImage(
+                      imageUrl: imageCover,
+                      width: 48,
+                      height: 48,
+                      fit: BoxFit.cover,
+                      placeholder: (context, url) => Container(
+                        width: 48,
+                        height: 48,
+                        color: theme.colorScheme.surfaceContainerHighest,
+                      ),
+                      errorWidget: (_, __, ___) =>
+                          const Icon(Icons.broken_image),
+                    )
+                  : Container(
+                      width: 48,
+                      height: 48,
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      child: const Icon(Icons.broken_image),
+                    ),
             ),
-            title: Text(item['product']['title'], maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
-            subtitle: Text("Qty: ${item['count']}"),
-            trailing: Text("EGP ${item['price']}", style: const TextStyle(fontWeight: FontWeight.bold)),
+            title: Text(
+              product['title']?.toString() ?? 'Product',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+            ),
+            subtitle: Text("Qty: $count × EGP ${price.toStringAsFixed(2)}"),
+            trailing: Text(
+              "EGP ${lineTotal.toStringAsFixed(2)}",
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: theme.colorScheme.primary,
+              ),
+            ),
           );
         },
       ),
@@ -187,55 +254,81 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   Widget _buildShippingForm() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
-      child: Form(
-        key: _formKey,
-        child: Column(
-          children: [
-            _field(_nameController, "Full Name", Icons.person_outline),
-            const SizedBox(height: 16),
-            _field(_phoneController, "Phone Number", Icons.phone_android, TextInputType.phone),
-            const SizedBox(height: 16),
-            _field(_cityController, "City", Icons.location_city),
-            const SizedBox(height: 16),
-            _field(_addressController, "Full Address Details", Icons.map_outlined, TextInputType.multiline),
-          ],
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            children: [
+              _field(_nameController, "Full Name", Icons.person_outline),
+              const SizedBox(height: 12),
+              _field(
+                _phoneController,
+                "Phone Number",
+                Icons.phone_android_outlined,
+                type: TextInputType.phone,
+                validator: (v) {
+                  final digits = (v ?? '').replaceAll(RegExp(r'\D'), '');
+                  if (digits.length < 10) {
+                    return 'Enter a valid phone number (min 10 digits)';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              _field(_cityController, "City", Icons.location_city_outlined),
+              const SizedBox(height: 12),
+              _field(
+                _addressController,
+                "Full Address Details",
+                Icons.map_outlined,
+                type: TextInputType.streetAddress,
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildPaymentCard() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.grey.shade200),
-      ),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButtonFormField<String>(
-          value: _paymentMethod,
-          decoration: const InputDecoration(border: InputBorder.none, prefixIcon: Icon(Icons.account_balance_wallet_outlined, color: Colors.indigo)),
-          items: ['Cash on Delivery'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(),
-          onChanged: (v) => setState(() => _paymentMethod = v!),
+    final theme = Theme.of(context);
+    return Card(
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      child: ListTile(
+        leading: Icon(
+          Icons.payments_outlined,
+          color: theme.colorScheme.primary,
+        ),
+        title: const Text(
+          'Cash on Delivery',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: const Text('Pay in cash when your order arrives'),
+        trailing: Icon(
+          Icons.check_circle,
+          color: theme.colorScheme.primary,
         ),
       ),
     );
   }
 
-  Widget _buildBottomPriceBar(num total) {
+  Widget _buildBottomPriceBar(num total, String? cartId, ThemeData theme) {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white,
-        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.05), blurRadius: 10, offset: const Offset(0, -5))],
+        color: theme.colorScheme.surface,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 10,
+            offset: const Offset(0, -4),
+          ),
+        ],
       ),
       child: SafeArea(
         child: Column(
@@ -244,21 +337,40 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text("Order Total", style: TextStyle(fontSize: 16, color: Colors.grey)),
-                Text("EGP ${total.toStringAsFixed(2)}", style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.indigo)),
+                Text(
+                  "Order Total",
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: theme.hintColor,
+                  ),
+                ),
+                Text(
+                  "EGP ${total.toStringAsFixed(2)}",
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 16),
             ElevatedButton(
-              onPressed: _isPlacingOrder ? null : _placeOrder,
+              onPressed: _isPlacingOrder ? null : () => _placeOrder(cartId),
               style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.indigo,
-                minimumSize: const Size(double.infinity, 56),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                minimumSize: const Size(double.infinity, 52),
               ),
               child: _isPlacingOrder
-                  ? const CircularProgressIndicator(color: Colors.white)
-                  : const Text("PLACE ORDER", style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+                  ? const SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: CircularProgressIndicator(
+                        color: Colors.white,
+                        strokeWidth: 2,
+                      ),
+                    )
+                  : const Text(
+                      "PLACE ORDER",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
             ),
           ],
         ),
@@ -266,46 +378,83 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 
-  Widget _field(TextEditingController ctrl, String label, IconData icon, [TextInputType type = TextInputType.text]) {
+  Widget _field(
+    TextEditingController ctrl,
+    String label,
+    IconData icon, {
+    TextInputType type = TextInputType.text,
+    String? Function(String?)? validator,
+  }) {
     return TextFormField(
       controller: ctrl,
       keyboardType: type,
-      validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
+      validator: validator ??
+          (v) => v == null || v.trim().isEmpty ? 'Required field' : null,
       decoration: InputDecoration(
         labelText: label,
-        prefixIcon: Icon(icon, size: 20, color: Colors.indigo),
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade300)),
-        enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: Colors.grey.shade300)),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Colors.indigo, width: 2)),
+        prefixIcon: Icon(icon, size: 20),
+        border: const OutlineInputBorder(),
       ),
     );
   }
 
-  // --- Helpers ---
   void _showErrorSnackBar(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: Colors.redAccent, behavior: SnackBarBehavior.floating));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        backgroundColor: Theme.of(context).colorScheme.error,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   void _showSuccessDialog() {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => AlertDialog(
+      builder: (dialogCtx) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.verified_rounded, color: Colors.green, size: 80),
+            const Icon(
+              Icons.check_circle_outline,
+              color: Colors.green,
+              size: 72,
+            ),
             const SizedBox(height: 16),
-            const Text("Success!", style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+            const Text(
+              "Success!",
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 8),
-            const Text("Your order has been placed.", textAlign: TextAlign.center),
+            const Text(
+              "Your order has been placed successfully.",
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 24),
             ElevatedButton(
-              onPressed: () => Navigator.popUntil(context, (route) => route.isFirst),
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, minimumSize: const Size(double.infinity, 48)),
-              child: const Text("BACK TO HOME", style: TextStyle(color: Colors.white)),
-            )
+              onPressed: () {
+                final navigator = Navigator.of(context);
+                navigator.popUntil((route) => route.isFirst);
+                navigator.push(
+                  MaterialPageRoute(builder: (_) => const OrdersScreen()),
+                );
+              },
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 48),
+              ),
+              child: const Text("VIEW MY ORDERS"),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () =>
+                  Navigator.popUntil(context, (route) => route.isFirst),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(double.infinity, 44),
+              ),
+              child: const Text("BACK TO HOME"),
+            ),
           ],
         ),
       ),

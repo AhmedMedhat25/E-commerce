@@ -4,16 +4,21 @@ import 'package:ecommerce/auth_storage.dart';
 import 'package:http/http.dart' as http;
 
 class AuthService {
-  // ================= API URLs =================
   final String baseUrl = "https://ecommerce.routemisr.com/api/v1";
 
-  // ================= HELPERS =================
   Future<Map<String, String>> _getAuthHeaders() async {
     final token = await AuthStorage.getToken();
     return {
       'Content-Type': 'application/json',
-      if (token != null) 'token': token, // API specifically looks for 'token' key
+      if (token != null) 'token': token,
     };
+  }
+
+  Future<void> _handleUnauthorized(int statusCode) async {
+    if (statusCode == 401) {
+      await AuthStorage.clearUserData();
+      throw Exception('Session expired. Please log in again.');
+    }
   }
 
   // ================= LOGIN =================
@@ -31,9 +36,11 @@ class AuthService {
         'user': data['user'],
         'token': data['token'],
       });
-      // Automatically save data upon success
       await AuthStorage.saveToken(data['token']);
-      await AuthStorage.saveName(user.name ?? '');
+      if (user.id != null && user.id!.isNotEmpty) {
+        await AuthStorage.saveUserId(user.id!);
+      }
+      await AuthStorage.saveName(user.name);
       await AuthStorage.savePhone(user.phone ?? '');
       return user;
     } else {
@@ -63,15 +70,60 @@ class AuthService {
 
     final data = jsonDecode(response.body);
 
-    if (response.statusCode == 200 && data['message'] == 'success') {
-      await AuthStorage.saveToken(data['token']);
-      return User.fromJson({
+    if ((response.statusCode == 200 || response.statusCode == 201) &&
+        data['message'] == 'success') {
+      final user = User.fromJson({
         'user': data['user'],
         'token': data['token'],
       });
+      await AuthStorage.saveToken(data['token']);
+      if (user.id != null && user.id!.isNotEmpty) {
+        await AuthStorage.saveUserId(user.id!);
+      }
+      await AuthStorage.saveName(user.name);
+      await AuthStorage.savePhone(user.phone ?? phone);
+      return user;
     } else {
       throw Exception(data['message'] ?? 'Registration failed');
     }
+  }
+
+  // ================= USER ID RESOLUTION =================
+  Future<String> getCurrentUserId() async {
+    final cachedId = await AuthStorage.getUserId();
+    if (cachedId != null && cachedId.isNotEmpty) {
+      return cachedId;
+    }
+
+    final token = await AuthStorage.getToken();
+    if (token == null || token.isEmpty) {
+      throw Exception('User not authenticated. Please log in.');
+    }
+
+    // Fallback: verifyToken returns decoded.id
+    final verifyResp = await http.get(
+      Uri.parse("$baseUrl/auth/verifyToken"),
+      headers: {'token': token},
+    );
+    await _handleUnauthorized(verifyResp.statusCode);
+
+    if (verifyResp.statusCode == 200) {
+      final verifyData = jsonDecode(verifyResp.body);
+      final id = verifyData['decoded']?['id']?.toString();
+      if (id != null && id.isNotEmpty) {
+        await AuthStorage.saveUserId(id);
+        return id;
+      }
+    }
+
+    // Secondary fallback: getMe returns data._id
+    final user = await getProfile();
+    if (user.id != null && user.id!.isNotEmpty) {
+      await AuthStorage.saveUserId(user.id!);
+      return user.id!;
+    }
+
+    throw Exception('Unable to determine user ID. Please log in again.');
   }
 
   // ================= GET PROFILE =================
@@ -81,36 +133,52 @@ class AuthService {
       headers: await _getAuthHeaders(),
     );
 
+    await _handleUnauthorized(response.statusCode);
     final data = jsonDecode(response.body);
 
-    // RouteMisr returns user data inside a 'data' object for getMe
     if (response.statusCode == 200) {
       final token = await AuthStorage.getToken();
-      return User.fromJson({
+      final user = User.fromJson({
         'user': data['data'],
-        'token': token,
+        'token': token ?? '',
       });
+      if (user.id != null && user.id!.isNotEmpty) {
+        await AuthStorage.saveUserId(user.id!);
+      }
+      return user;
     } else {
       throw Exception(data['message'] ?? 'Failed to load profile');
     }
   }
 
   // ================= ADDRESSES =================
-  Future<String> getShippingAddress() async {
+  Future<String?> getShippingAddress() async {
     final response = await http.get(
       Uri.parse("$baseUrl/addresses"),
       headers: await _getAuthHeaders(),
     );
 
+    await _handleUnauthorized(response.statusCode);
     final data = jsonDecode(response.body);
-    if (response.statusCode == 200 && (data['data'] as List).isNotEmpty) {
-      // Returns the first address found
-      return data['data'][0]['details'] ?? "No details provided";
+    if (response.statusCode == 200 && data['data'] is List) {
+      final addresses = data['data'] as List;
+      if (addresses.isNotEmpty) {
+        // Return the most recently added address
+        final lastAddress = addresses.last;
+        final details = lastAddress['details']?.toString().trim();
+        if (details != null && details.isNotEmpty) {
+          return details;
+        }
+      }
     }
-    return "No address found";
+    return null;
   }
 
-  Future<void> addAddress({required String details, required String phone, required String city}) async {
+  Future<void> addAddress({
+    required String details,
+    required String phone,
+    required String city,
+  }) async {
     final response = await http.post(
       Uri.parse("$baseUrl/addresses"),
       headers: await _getAuthHeaders(),
@@ -122,22 +190,25 @@ class AuthService {
       }),
     );
 
-    if (response.statusCode != 200) {
-      throw Exception('Failed to update address');
+    await _handleUnauthorized(response.statusCode);
+    if (response.statusCode != 200 && response.statusCode != 201) {
+      final data = jsonDecode(response.body);
+      throw Exception(data['message'] ?? 'Failed to update address');
     }
   }
 
   // ================= UPDATE PROFILE =================
-  Future<void> updateProfile({required String name, required String phone}) async {
+  Future<void> updateProfile({
+    required String name,
+    required String phone,
+  }) async {
     final response = await http.put(
       Uri.parse("$baseUrl/users/updateMe"),
       headers: await _getAuthHeaders(),
-      body: jsonEncode({
-        "name": name,
-        "phone": phone,
-      }),
+      body: jsonEncode({"name": name, "phone": phone}),
     );
 
+    await _handleUnauthorized(response.statusCode);
     if (response.statusCode != 200) {
       final data = jsonDecode(response.body);
       throw Exception(data['message'] ?? 'Update failed');
@@ -145,7 +216,10 @@ class AuthService {
   }
 
   // ================= CHANGE PASSWORD =================
-  Future<void> changePassword({required String currentPass, required String newPass}) async {
+  Future<void> changePassword({
+    required String currentPass,
+    required String newPass,
+  }) async {
     final response = await http.put(
       Uri.parse("$baseUrl/users/changeMyPassword"),
       headers: await _getAuthHeaders(),
@@ -156,12 +230,16 @@ class AuthService {
       }),
     );
 
+    await _handleUnauthorized(response.statusCode);
+    final data = jsonDecode(response.body);
+
     if (response.statusCode != 200) {
-      final data = jsonDecode(response.body);
       throw Exception(data['message'] ?? 'Password change failed');
+    }
+
+    // RouteMisr returns a new token upon password change; save it so session stays valid
+    if (data['token'] != null && data['token'].toString().isNotEmpty) {
+      await AuthStorage.saveToken(data['token'].toString());
     }
   }
 }
-
-
-

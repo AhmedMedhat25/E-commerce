@@ -1,8 +1,7 @@
-// lib/screens/cart_screen.dart
-
 import 'package:flutter/material.dart';
 import 'package:ecommerce/cart_service.dart';
 import 'package:ecommerce/checkout_screen.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 
 class CartScreen extends StatefulWidget {
   const CartScreen({super.key});
@@ -14,6 +13,8 @@ class CartScreen extends StatefulWidget {
 class _CartScreenState extends State<CartScreen> {
   final CartService _cartService = CartService();
   late Future<Map<String, dynamic>> _futureCart;
+  final Set<String> _updatingProductIds = {};
+  bool _isClearingCart = false;
 
   @override
   void initState() {
@@ -21,30 +22,88 @@ class _CartScreenState extends State<CartScreen> {
     _futureCart = _cartService.getCart();
   }
 
-  void _refreshCart() {
+  Future<void> _refreshCart() async {
+    final future = _cartService.getCart();
     setState(() {
-      _futureCart = _cartService.getCart();
+      _futureCart = future;
     });
+    await future;
   }
 
   Future<void> _updateQuantity(String productId, int newCount) async {
+    if (productId.isEmpty || _updatingProductIds.contains(productId)) return;
+
+    setState(() => _updatingProductIds.add(productId));
     try {
-      String message = '';
+      String message;
       if (newCount <= 0) {
         await _cartService.removeProductFromCart(productId);
         message = 'Item removed from cart';
       } else {
         await _cartService.updateProductQuantity(productId, newCount);
-        message = 'Quantity updated successfully';
+        message = 'Quantity updated';
       }
-      _refreshCart();
+      await _refreshCart();
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
         SnackBar(
           content: Text(message),
-          backgroundColor: Colors.blueGrey,
-          duration: const Duration(seconds: 2),
+          duration: const Duration(seconds: 1),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(e.toString().replaceAll('Exception: ', '')),
+          backgroundColor: Theme.of(context).colorScheme.error,
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _updatingProductIds.remove(productId));
+      }
+    }
+  }
+
+  Future<void> _confirmClearCart() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('Clear Cart'),
+        content: const Text('Remove all items from your shopping cart?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, false),
+            child: const Text('CANCEL'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx, true),
+            child: const Text('CLEAR', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true) return;
+
+    setState(() => _isClearingCart = true);
+    try {
+      await _cartService.clearCart();
+      await _refreshCart();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cart cleared'),
+          behavior: SnackBarBehavior.floating,
         ),
       );
     } catch (e) {
@@ -52,29 +111,68 @@ class _CartScreenState extends State<CartScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(e.toString().replaceAll('Exception: ', '')),
-          backgroundColor: Colors.red,
-          duration: const Duration(seconds: 3),
+          backgroundColor: Theme.of(context).colorScheme.error,
+          behavior: SnackBarBehavior.floating,
         ),
       );
+    } finally {
+      if (mounted) setState(() => _isClearingCart = false);
     }
   }
-
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Shopping Cart',style: TextStyle(fontWeight: FontWeight.bold ),), centerTitle: true ,backgroundColor: Colors.brown ),
+      appBar: AppBar(
+        title: const Text('Shopping Cart'),
+        actions: [
+          FutureBuilder<Map<String, dynamic>>(
+            future: _futureCart,
+            builder: (context, snapshot) {
+              final items =
+                  snapshot.data?['data']?['products'] as List<dynamic>? ?? [];
+              if (items.isEmpty) return const SizedBox.shrink();
+              return IconButton(
+                icon: const Icon(Icons.delete_sweep_outlined),
+                tooltip: 'Clear Cart',
+                onPressed: _isClearingCart ? null : _confirmClearCart,
+              );
+            },
+          ),
+        ],
+      ),
       body: FutureBuilder<Map<String, dynamic>>(
         future: _futureCart,
         builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting) {
+          if (snapshot.connectionState == ConnectionState.waiting ||
+              _isClearingCart) {
             return const Center(child: CircularProgressIndicator());
           }
 
           if (snapshot.hasError) {
             return Center(
-              child: Text(
-                'Error loading cart: ${snapshot.error.toString().replaceAll('Exception: ', '')}',
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.error_outline,
+                      size: 60,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Error: ${snapshot.error.toString().replaceAll('Exception: ', '')}',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton(
+                      onPressed: _refreshCart,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
               ),
             );
           }
@@ -85,22 +183,27 @@ class _CartScreenState extends State<CartScreen> {
                 cartData['data']?['products'] as List<dynamic>? ?? [];
             final totalCartPrice =
                 cartData['data']?['totalCartPrice'] as num? ?? 0;
-            final numOfItems = cartData['numOfCartItems'] as int? ?? 0;
+            final numOfItems = cartData['numOfCartItems'] as int? ?? cartItems.length;
 
             if (cartItems.isEmpty) {
-              return Center(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+              return RefreshIndicator(
+                onRefresh: _refreshCart,
+                child: ListView(
                   children: [
+                    SizedBox(height: MediaQuery.of(context).size.height * 0.3),
                     Icon(
                       Icons.shopping_cart_outlined,
                       size: 80,
-                      color: Colors.grey.shade400,
+                      color: Theme.of(context).disabledColor,
                     ),
                     const SizedBox(height: 16),
-                    const Text(
-                      'Your cart is empty!',
-                      style: TextStyle(fontSize: 20, color: Colors.grey),
+                    Center(
+                      child: Text(
+                        'Your cart is empty',
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                              color: Theme.of(context).hintColor,
+                            ),
+                      ),
                     ),
                   ],
                 ),
@@ -110,27 +213,45 @@ class _CartScreenState extends State<CartScreen> {
             return Column(
               children: [
                 Expanded(
-                  child: ListView.builder(
-                    padding: const EdgeInsets.only(top: 8),
-                    itemCount: cartItems.length,
-                    itemBuilder: (context, index) {
-                      final item = cartItems[index];
-                      final product = item['product'];
-                      final count = item['count'] as int? ?? 1;
-                      final price = item['price'] as num? ?? 0;
+                  child: RefreshIndicator(
+                    onRefresh: _refreshCart,
+                    child: ListView.builder(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      itemCount: cartItems.length,
+                      itemBuilder: (context, index) {
+                        final item = cartItems[index];
+                        final rawProduct = item['product'];
+                        final product = rawProduct is Map<String, dynamic>
+                            ? rawProduct
+                            : (rawProduct is Map
+                                ? Map<String, dynamic>.from(rawProduct)
+                                : <String, dynamic>{});
+                        final productId = (product['id'] ??
+                                product['_id'] ??
+                                (rawProduct is String ? rawProduct : ''))
+                            .toString();
+                        final title =
+                            product['title']?.toString() ?? 'Product';
+                        final imageCover =
+                            product['imageCover']?.toString() ?? '';
+                        final count = item['count'] as int? ?? 1;
+                        final price = item['price'] as num? ?? 0;
+                        final isUpdating =
+                            _updatingProductIds.contains(productId);
 
-                      return CartItemCard(
-                        productId: product['id'].toString(),
-                        title: product['title'],
-                        imageCover: product['imageCover'] ?? '',
-                        count: count,
-                        price: price,
-                        onAdd: () =>
-                            _updateQuantity(product['id'].toString(), count + 1),
-                        onRemove: () =>
-                            _updateQuantity(product['id'].toString(), count - 1),
-                      );
-                    },
+                        return CartItemCard(
+                          productId: productId,
+                          title: title,
+                          imageCover: imageCover,
+                          count: count,
+                          price: price,
+                          isUpdating: isUpdating,
+                          onAdd: () => _updateQuantity(productId, count + 1),
+                          onRemove: () => _updateQuantity(productId, count - 1),
+                          onDelete: () => _updateQuantity(productId, 0),
+                        );
+                      },
+                    ),
                   ),
                 ),
                 _buildCartFooter(context, numOfItems, totalCartPrice),
@@ -145,64 +266,69 @@ class _CartScreenState extends State<CartScreen> {
   }
 
   Widget _buildCartFooter(
-      BuildContext context, int numOfItems, num totalCartPrice) {
+    BuildContext context,
+    int numOfItems,
+    num totalCartPrice,
+  ) {
+    final theme = Theme.of(context);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: theme.colorScheme.surface,
         boxShadow: [
           BoxShadow(
-            color: Colors.grey.withOpacity(0.3),
-            spreadRadius: 2,
-            blurRadius: 5,
+            color: Colors.black.withValues(alpha: 0.08),
+            spreadRadius: 1,
+            blurRadius: 8,
+            offset: const Offset(0, -3),
           ),
         ],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Total ($numOfItems items):',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w500,
+      child: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Total ($numOfItems ${numOfItems == 1 ? 'item' : 'items'}):',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                  ),
                 ),
-              ),
-              Text(
-                'EGP ${totalCartPrice.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.bold,
-                  color: Theme.of(context).primaryColor,
+                Text(
+                  'EGP ${totalCartPrice.toStringAsFixed(2)}',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: theme.colorScheme.primary,
+                  ),
                 ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            ElevatedButton(
+              onPressed: _updatingProductIds.isNotEmpty
+                  ? null
+                  : () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const CheckoutScreen(),
+                        ),
+                      );
+                      if (mounted) _refreshCart();
+                    },
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 50),
               ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (context) => CheckoutScreen()),
-              );
-            },
-            style: ElevatedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 50),
-              backgroundColor: Colors.brown,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-              textStyle: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
+              child: const Text(
+                'PROCEED TO CHECKOUT',
+                style: TextStyle(fontWeight: FontWeight.bold),
               ),
             ),
-            child: const Text('PROCEED TO CHECKOUT'),
-          ),
-
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -214,8 +340,10 @@ class CartItemCard extends StatelessWidget {
   final String imageCover;
   final int count;
   final num price;
+  final bool isUpdating;
   final VoidCallback onAdd;
   final VoidCallback onRemove;
+  final VoidCallback onDelete;
 
   const CartItemCard({
     required this.productId,
@@ -223,36 +351,62 @@ class CartItemCard extends StatelessWidget {
     required this.imageCover,
     required this.count,
     required this.price,
+    required this.isUpdating,
     required this.onAdd,
     required this.onRemove,
+    required this.onDelete,
     super.key,
   });
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final lineTotal = price * count;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       child: Card(
-        elevation: 2,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        elevation: 1,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         child: Padding(
           padding: const EdgeInsets.all(12.0),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(8.0),
-                child: Image.network(
-                  imageCover,
-                  width: 80,
-                  height: 80,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => const Icon(
-                    Icons.broken_image,
-                    size: 50,
-                    color: Colors.grey,
-                  ),
-                ),
+                child: imageCover.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: imageCover,
+                        width: 75,
+                        height: 75,
+                        fit: BoxFit.cover,
+                        placeholder: (context, url) => Container(
+                          width: 75,
+                          height: 75,
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          child: const Center(
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                        errorWidget: (context, error, stackTrace) => Container(
+                          width: 75,
+                          height: 75,
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          child: const Icon(
+                            Icons.broken_image,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      )
+                    : Container(
+                        width: 75,
+                        height: 75,
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        child: const Icon(
+                          Icons.broken_image,
+                          color: Colors.grey,
+                        ),
+                      ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -261,47 +415,69 @@ class CartItemCard extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      style: const TextStyle(
+                      style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.bold,
-                        fontSize: 16,
                       ),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Price per unit: EGP ${price.toStringAsFixed(2)}',
-                      style: TextStyle(
-                        color: Colors.blue.shade700,
-                        fontWeight: FontWeight.w500,
+                      'EGP ${price.toStringAsFixed(2)} each',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.hintColor,
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Quantity: $count',
-                          style: const TextStyle(fontSize: 14),
-                        ),
-                        Row(
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.remove_circle_outline,
-                                  color: Colors.grey),
-                              onPressed: onRemove,
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.add_circle_outline,
-                                  color: Colors.blue),
-                              onPressed: onAdd,
-                            ),
-                          ],
-                        ),
-                      ],
+                    const SizedBox(height: 2),
+                    Text(
+                      'Subtotal: EGP ${lineTotal.toStringAsFixed(2)}',
+                      style: TextStyle(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
+              ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline, size: 20),
+                    color: theme.colorScheme.error,
+                    tooltip: 'Remove item',
+                    onPressed: isUpdating ? null : onDelete,
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        icon: const Icon(Icons.remove_circle_outline),
+                        onPressed: isUpdating ? null : onRemove,
+                      ),
+                      isUpdating
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Text(
+                              '$count',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                      IconButton(
+                        icon: Icon(
+                          Icons.add_circle_outline,
+                          color: theme.colorScheme.primary,
+                        ),
+                        onPressed: isUpdating ? null : onAdd,
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ],
           ),

@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:ecommerce/auth_service.dart';
 import 'package:ecommerce/auth_storage.dart';
 import 'package:ecommerce/auth_screen.dart';
-import 'package:ecommerce/orders_screen.dart'; // Ensure this path is correct
-import 'main.dart';
+import 'package:ecommerce/orders_screen.dart';
+import 'package:ecommerce/main.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -50,21 +50,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final localPhone = await AuthStorage.getPhone();
       final localAddress = await AuthStorage.getAddress();
 
-      setState(() {
-        name = localName ?? 'User';
-        phone = localPhone ?? '';
-        address = localAddress ?? 'No address provided';
-      });
+      if (mounted) {
+        setState(() {
+          name = localName ?? 'User';
+          phone = localPhone ?? '';
+          address = (localAddress != null && localAddress.isNotEmpty)
+              ? localAddress
+              : '';
+        });
+      }
 
       // 2. Fresh Data from API
       final user = await _authService.getProfile();
       final apiAddress = await _authService.getShippingAddress();
 
+      if (!mounted) return;
       setState(() {
-        name = user.name ?? '';
+        name = user.name;
         phone = user.phone ?? '';
-        email = user.email ?? '';
-        address = apiAddress;
+        email = user.email;
+        address = apiAddress ?? '';
 
         _nameCtrl.text = name;
         _phoneCtrl.text = phone;
@@ -72,61 +77,120 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _isLoading = false;
       });
 
-      // 3. Update Cache
+      // 3. Update Cache (only persist real address, never placeholder text)
       await AuthStorage.saveName(name);
       await AuthStorage.savePhone(phone);
-      await AuthStorage.saveAddress(address);
-
+      if (apiAddress != null && apiAddress.isNotEmpty) {
+        await AuthStorage.saveAddress(apiAddress);
+      }
     } catch (e) {
-      _snack("Sync failed: ${e.toString()}");
+      if (!mounted) return;
+      final msg = e.toString().replaceAll('Exception: ', '');
+      _snack("Sync failed: $msg");
       setState(() => _isLoading = false);
+
+      if (msg.contains('Session expired')) {
+        Navigator.pushAndRemoveUntil(
+          context,
+          MaterialPageRoute(builder: (_) => const AuthScreen()),
+          (_) => false,
+        );
+      }
     }
   }
 
   void _editProfile() {
+    final theme = Theme.of(context);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => Container(
+      builder: (sheetContext) => Container(
         decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(25)),
+          color: theme.scaffoldBackgroundColor,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
         padding: EdgeInsets.only(
-          left: 20, right: 20, top: 20,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+          left: 20,
+          right: 20,
+          top: 20,
+          bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 20,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey[300], borderRadius: BorderRadius.circular(10))),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.grey.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
             const SizedBox(height: 20),
-            const Text('Edit Information', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            Text(
+              'Edit Information',
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.bold,
+              ),
+            ),
             const SizedBox(height: 20),
-            TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Name', border: OutlineInputBorder())),
+            TextField(
+              controller: _nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Name',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 12),
-            TextField(controller: _phoneCtrl, decoration: const InputDecoration(labelText: 'Phone', border: OutlineInputBorder())),
+            TextField(
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Phone',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 12),
-            TextField(controller: _addressCtrl, decoration: const InputDecoration(labelText: 'Address', border: OutlineInputBorder())),
+            TextField(
+              controller: _addressCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Address',
+                border: OutlineInputBorder(),
+              ),
+            ),
             const SizedBox(height: 20),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 50), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 50),
+              ),
               onPressed: () async {
-                if (_nameCtrl.text.isEmpty || _phoneCtrl.text.isEmpty) {
+                if (_nameCtrl.text.trim().isEmpty ||
+                    _phoneCtrl.text.trim().isEmpty) {
                   _snack("Name and Phone are required");
                   return;
                 }
-                Navigator.pop(context);
+                Navigator.pop(sheetContext);
                 setState(() => _isLoading = true);
                 try {
-                  await _authService.updateProfile(name: _nameCtrl.text, phone: _phoneCtrl.text);
-                  await _authService.addAddress(details: _addressCtrl.text, phone: _phoneCtrl.text, city: "Cairo");
+                  await _authService.updateProfile(
+                    name: _nameCtrl.text.trim(),
+                    phone: _phoneCtrl.text.trim(),
+                  );
+                  if (_addressCtrl.text.trim().isNotEmpty) {
+                    await _authService.addAddress(
+                      details: _addressCtrl.text.trim(),
+                      phone: _phoneCtrl.text.trim(),
+                      city: "Cairo",
+                    );
+                  }
                   await _initializeProfile();
-                  _snack('Profile Updated!');
+                  if (mounted) _snack('Profile Updated!');
                 } catch (e) {
-                  _snack(e.toString());
-                  setState(() => _isLoading = false);
+                  if (mounted) {
+                    _snack(e.toString().replaceAll('Exception: ', ''));
+                    setState(() => _isLoading = false);
+                  }
                 }
               },
               child: const Text('SAVE CHANGES'),
@@ -140,109 +204,159 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void _confirmLogout() {
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         title: const Text('Logout'),
         content: const Text('Are you sure you want to log out?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('CANCEL')),
           TextButton(
-              onPressed: () async {
-                await AuthStorage.clearUserData();
-                if (!mounted) return;
-                Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const AuthScreen()), (_) => false);
-              },
-              child: const Text('LOGOUT', style: TextStyle(color: Colors.red))
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('CANCEL'),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(dialogContext);
+              await AuthStorage.clearUserData();
+              if (!mounted) return;
+              Navigator.pushAndRemoveUntil(
+                context,
+                MaterialPageRoute(builder: (_) => const AuthScreen()),
+                (_) => false,
+              );
+            },
+            child: const Text('LOGOUT', style: TextStyle(color: Colors.red)),
           ),
         ],
       ),
     );
   }
 
-  void _snack(String msg) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating));
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Profile', style: TextStyle(fontWeight: FontWeight.bold)),
-        centerTitle: true,
-        backgroundColor: Colors.indigoAccent,
+        title: const Text('Profile'),
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
-        onRefresh: _initializeProfile,
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          children: [
-            const SizedBox(height: 20),
-            _buildHeader(),
-            const SizedBox(height: 30),
-            _buildSectionTitle("Account Details"),
-            _buildInfoCard(),
-            const SizedBox(height: 20),
-            _buildSectionTitle("My Orders"),
-            _buildOrdersCard(), // Navigation to Order History
-            const SizedBox(height: 20),
-            _buildSectionTitle("App Settings"),
-            _buildSettingsCard(),
-            const SizedBox(height: 40),
-            _buildLogoutButton(),
-            const SizedBox(height: 20),
-          ],
-        ),
-      ),
+              onRefresh: _initializeProfile,
+              child: ListView(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                children: [
+                  const SizedBox(height: 20),
+                  _buildHeader(),
+                  const SizedBox(height: 28),
+                  _buildSectionTitle("Account Details"),
+                  _buildInfoCard(),
+                  const SizedBox(height: 20),
+                  _buildSectionTitle("My Orders"),
+                  _buildOrdersCard(),
+                  const SizedBox(height: 20),
+                  _buildSectionTitle("App Settings"),
+                  _buildSettingsCard(),
+                  const SizedBox(height: 36),
+                  _buildLogoutButton(),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            ),
     );
   }
 
   Widget _buildHeader() {
+    final theme = Theme.of(context);
     return Column(
       children: [
         CircleAvatar(
-          radius: 55,
-          backgroundColor: Colors.blue.shade100,
-          child: const Icon(Icons.person, size: 65, color: Colors.blue),
+          radius: 50,
+          backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.15),
+          child: Icon(
+            Icons.person,
+            size: 56,
+            color: theme.colorScheme.primary,
+          ),
         ),
-        const SizedBox(height: 15),
-        Text(name, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-        Text(email, style: const TextStyle(color: Colors.grey)),
+        const SizedBox(height: 14),
+        Text(
+          name,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          email,
+          style: TextStyle(color: theme.hintColor),
+        ),
       ],
     );
   }
 
   Widget _buildSectionTitle(String title) {
+    final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(left: 4, bottom: 8),
-      child: Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.blueGrey)),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.bold,
+          color: theme.colorScheme.primary,
+        ),
+      ),
     );
   }
 
   Widget _buildInfoCard() {
     return Card(
-      elevation: 0,
-      color: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15), side: BorderSide(color: Colors.grey.shade200)),
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Column(
         children: [
           ListTile(
-            leading: const Icon(Icons.location_on_outlined, color: Colors.redAccent),
+            leading:
+                const Icon(Icons.location_on_outlined, color: Colors.redAccent),
             title: const Text("Shipping Address"),
-            subtitle: Text(address),
+            subtitle:
+                Text(address.isNotEmpty ? address : 'No address provided'),
             trailing: const Icon(Icons.edit_outlined, size: 20),
             onTap: _editProfile,
           ),
+          if (phone.isNotEmpty) ...[
+            const Divider(height: 1, indent: 56),
+            ListTile(
+              leading: const Icon(Icons.phone_outlined, color: Colors.green),
+              title: const Text("Phone"),
+              subtitle: Text(phone),
+              trailing: const Icon(Icons.edit_outlined, size: 20),
+              onTap: _editProfile,
+            ),
+          ],
         ],
       ),
     );
   }
 
   Widget _buildOrdersCard() {
+    final theme = Theme.of(context);
     return Card(
-      elevation: 0,
-      color: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15), side: BorderSide(color: Colors.grey.shade200)),
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: ListTile(
-        leading: const Icon(Icons.shopping_bag_outlined, color: Colors.indigo),
+        leading: Icon(
+          Icons.shopping_bag_outlined,
+          color: theme.colorScheme.primary,
+        ),
         title: const Text("Order History"),
         subtitle: const Text("View and track your previous orders"),
         trailing: const Icon(Icons.arrow_forward_ios, size: 16),
@@ -258,24 +372,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _buildSettingsCard() {
     return Card(
-      elevation: 0,
-      color: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15), side: BorderSide(color: Colors.grey.shade200)),
+      elevation: 1,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       child: Column(
         children: [
           ValueListenableBuilder<ThemeMode>(
             valueListenable: themeNotifier,
             builder: (_, mode, __) => SwitchListTile(
-              secondary: const Icon(Icons.dark_mode_outlined, color: Colors.orange),
+              secondary:
+                  const Icon(Icons.dark_mode_outlined, color: Colors.orange),
               title: const Text('Dark Mode'),
               value: mode == ThemeMode.dark,
-              onChanged: (val) => themeNotifier.value = val ? ThemeMode.dark : ThemeMode.light,
+              onChanged: (val) {
+                themeNotifier.value = val ? ThemeMode.dark : ThemeMode.light;
+                AuthStorage.saveThemeMode(val);
+              },
             ),
           ),
-          const Divider(height: 1, indent: 50),
+          const Divider(height: 1, indent: 56),
           ListTile(
-            leading: const Icon(Icons.lock_open_outlined, color: Colors.green),
+            leading: const Icon(Icons.lock_outline, color: Colors.blue),
             title: const Text('Security & Password'),
+            trailing: const Icon(Icons.arrow_forward_ios, size: 16),
             onTap: _showPasswordDialog,
           ),
         ],
@@ -286,15 +404,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget _buildLogoutButton() {
     return ElevatedButton.icon(
       style: ElevatedButton.styleFrom(
-          backgroundColor: Colors.red.shade50,
-          foregroundColor: Colors.red,
-          elevation: 0,
-          minimumSize: const Size(double.infinity, 55),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15))
+        backgroundColor: Colors.red.withValues(alpha: 0.1),
+        foregroundColor: Colors.red,
+        elevation: 0,
+        minimumSize: const Size(double.infinity, 50),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
       onPressed: _confirmLogout,
-      icon: const Icon(Icons.logout_rounded),
-      label: const Text("Logout", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+      icon: const Icon(Icons.logout),
+      label: const Text(
+        "Logout",
+        style: TextStyle(fontWeight: FontWeight.bold),
+      ),
     );
   }
 
@@ -304,29 +425,56 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
+      builder: (dialogCtx) => AlertDialog(
         title: const Text('Update Password'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: currentCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Current Password')),
-            TextField(controller: newCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'New Password')),
+            TextField(
+              controller: currentCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Current Password',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: newCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'New Password',
+                border: OutlineInputBorder(),
+              ),
+            ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('CANCEL')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogCtx),
+            child: const Text('CANCEL'),
+          ),
           ElevatedButton(
             onPressed: () async {
+              if (currentCtrl.text.isEmpty || newCtrl.text.isEmpty) {
+                _snack('Please fill in both passwords');
+                return;
+              }
               try {
-                await _authService.changePassword(currentPass: currentCtrl.text, newPass: newCtrl.text);
-                Navigator.pop(context);
-                _snack('Password Updated');
+                await _authService.changePassword(
+                  currentPass: currentCtrl.text,
+                  newPass: newCtrl.text,
+                );
+                if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                if (mounted) _snack('Password updated successfully');
               } catch (e) {
-                _snack(e.toString());
+                if (mounted) {
+                  _snack(e.toString().replaceAll('Exception: ', ''));
+                }
               }
             },
             child: const Text('UPDATE'),
-          )
+          ),
         ],
       ),
     );
